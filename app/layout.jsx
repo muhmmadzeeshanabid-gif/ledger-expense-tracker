@@ -1,6 +1,6 @@
 import './globals.css';
 export const metadata = {
-  title: 'Ledger | Monthly Bill Manager',
+  title: 'Billfolio | Monthly Bill Manager',
   description: 'Manage entrusted funds, bill payments and monthly statements.',
   icons: { icon: '/favicon.svg' },
 };

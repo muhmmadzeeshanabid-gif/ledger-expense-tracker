@@ -1,6 +1,6 @@
 {
-  "name": "ledger-bill-manager",
-  "version": "7.0.0",
+  "name": "billfolio",
+  "version": "10.0.0",
   "private": true,
   "type": "module",
   "scripts": {
