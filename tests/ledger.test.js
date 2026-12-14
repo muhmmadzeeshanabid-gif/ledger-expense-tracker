@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink} from '../lib/ledger.js';
+import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink,parseRecurringUpdateLink,applyRecurringUpdate} from '../lib/ledger.js';
 import {makePDF} from '../lib/report.js';
 const receipt=(id,amount,receivedAt,kind='receipt')=>({id,title:id,amount,receivedAt,createdAt:receivedAt,kind,note:''});
 const bill=(id,amount,due,paidAt=null)=>({id,title:id,amount,due,paidAt,category:'Electricity',remind:3,note:''});
@@ -25,3 +25,26 @@ test('monthly report separates received money, paid bills and outstanding withou
 
 test('private profile link validates without changing financial records',()=>{const raw={kind:'billfolio-profile-v1',recipient:'Example client',location:'Example address',manager:'Example manager'};const profile=parseProfileLink('#billfolio-profile='+encodeURIComponent(JSON.stringify(raw)));const d=sample(),next=validate({...d,profile});assert.equal(next.profile.recipient,'Example client');assert.equal(summary(next,'2026-12').closing,summary(d,'2026-12').closing);assert.throws(()=>parseProfileLink('#billfolio-profile=%bad'));assert.throws(()=>parseProfileLink('#billfolio-profile='+encodeURIComponent(JSON.stringify({...raw,manager:''}))));});
 test('formal statement contains category subtotals, client metadata and distinct receipt',async()=>{const d=sample();d.profile={recipient:'Example Client',location:'Example Address',manager:'Example Manager'};const full=await makePDF(d,'2026-12').text();assert.ok(full.includes('Monthly account statement'));assert.ok(full.includes('Example Client'));assert.ok(full.includes('Example Address'));assert.ok(full.includes('Example Manager'));assert.ok(full.includes('Payment totals by category'));assert.ok(full.includes('Closing balance'));const receipt=await makePDF(d,'2026-12','money').text();assert.ok(receipt.includes('Monthly money receipt'));assert.ok(!receipt.includes('Payment totals by category'));});
+
+test('private fixed recurring update reuses placeholders, keeps cash and sets next monthly reminder',()=>{
+ const d=syncRecurring(initializeDefaultBills(fresh(),'2026-12'),'2026-12','2026-12-14');
+ d.receipts=[receipt('Money',25000,'2026-12-01T10:00:00')];
+ const raw={kind:'billfolio-recurring-v1',bills:[
+ {id:'farm-1',title:'Maintenance X',owner:'Owner X',property:'C123',location:'Example city',receiver:'Example maintenance',category:'Maintenance',amount:4000,due:'2026-12-20',remind:5,note:'Invoice November',recurringNote:'Fixed service charges'},
+ {id:'farm-2',title:'Maintenance Y',owner:'Owner Y',property:'C456',location:'Example city',receiver:'Example maintenance',category:'Maintenance',amount:6000,due:'2026-12-20',remind:5,note:'Invoice November',recurringNote:'Fixed service charges'}]};
+ const a=applyRecurringUpdate(d,parseRecurringUpdateLink('#billfolio-recurring='+encodeURIComponent(JSON.stringify(raw))),'2026-12-14');
+ assert.equal(a.data.bills.length,7);assert.equal(a.data.rules.length,7);assert.equal(summary(a.data,'2026-12').closing,25000);
+ assert.equal(summary(a.data,'2026-12').pending,15500);assert.equal(reminders(a.data,'2026-12-14').length,0);assert.equal(reminders(a.data,'2026-12-15').length,2);
+ assert.ok(a.data.bills.filter(b=>b.ruleId==='farm-1'||b.ruleId==='farm-2').every(b=>!b.paidAt&&b.due==='2026-12-20'&&b.remind===5));
+ const again=applyRecurringUpdate(a.data,raw,'2026-12-14');assert.equal(again.data.bills.length,7);
+ const n=syncRecurring(a.data,'2027-01','2027-01-01');const jan=n.bills.find(b=>b.ruleId==='farm-1'&&b.due==='2027-01-20');assert.equal(jan.amount,4000);assert.equal(jan.note,'Fixed service charges');assert.equal(reminders(n,'2027-01-15').filter(b=>b.due==='2027-01-20').length,2);
+ const paid={...a.data,bills:a.data.bills.map(b=>b.ruleId==='farm-1'?{...b,paidAt:'2026-12-16T12:00:00'}:b)};
+ assert.throws(()=>applyRecurringUpdate(paid,raw,'2026-12-16'));
+});
+test('recurring import preserves paid history and manually overridden future bills',()=>{
+ let d=syncRecurring(initializeDefaultBills(fresh(),'2026-12'),'2027-01','2026-12-14');
+ d.bills=d.bills.map(b=>b.ruleId==='farm-1'&&b.due.startsWith('2027-01')?{...b,amount:777}:b);
+ const raw={kind:'billfolio-recurring-v1',bills:[{id:'farm-1',title:'Maintenance X',owner:'Owner X',property:'C123',receiver:'Maintenance office',amount:4000,due:'2026-12-20',remind:5,note:'Invoice',recurringNote:'Fixed'}]};
+ const a=applyRecurringUpdate(d,raw,'2026-12-14').data;assert.equal(a.bills.find(b=>b.ruleId==='farm-1'&&b.due.startsWith('2027-01')).amount,777);
+ assert.throws(()=>applyRecurringUpdate(a,{...raw,bills:[{...raw.bills[0],owner:'Different Owner'}]},'2026-12-14'));
+});
