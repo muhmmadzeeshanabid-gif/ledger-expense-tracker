@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink,parseRecurringUpdateLink,applyRecurringUpdate,rechargeFee,recordRechargeFee} from '../lib/ledger.js';
+import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink,parseRecurringUpdateLink,applyRecurringUpdate,rechargeFee,recordRechargeFee,rechargeStamp,parseRechargeBatchLink,recordRechargeBatch} from '../lib/ledger.js';
 import {makePDF} from '../lib/report.js';
 const receipt=(id,amount,receivedAt,kind='receipt')=>({id,title:id,amount,receivedAt,createdAt:receivedAt,kind,note:''});
 const bill=(id,amount,due,paidAt=null)=>({id,title:id,amount,due,paidAt,category:'Electricity',remind:3,note:''});
@@ -70,4 +70,17 @@ test('monthly statement itemizes NayaPay fee and excludes it from money receipt'
  const full=await makePDF(d,'2026-12').text();
  for(const phrase of ['Less: recharge fees','NayaPay recharge fee','Recharge: PKR 10,000','Recharge fees','PKR 36,400'])assert.ok(full.includes(phrase),'PDF missing '+phrase);
  const cash=await makePDF(d,'2026-12','money').text();assert.ok(!cash.includes('NayaPay recharge fee'));assert.ok(!cash.includes('Less: recharge fees'));
+});
+
+test('batch records both recharge fees once and marks unknown time honestly',()=>{
+ const raw={kind:'billfolio-recharge-v1',recharges:[{id:'example-recharge-a',principal:10000},{id:'example-recharge-b',principal:25000}]};
+ const rows=parseRechargeBatchLink('#billfolio-recharge='+encodeURIComponent(JSON.stringify(raw))).map(r=>({...r,paidOn:'2026-12-14',paidTime:''}));
+ const d=sample(),now='2026-12-14T13:00:00',r=recordRechargeBatch(d,rows,now);
+ assert.equal(r.added,2);assert.equal(r.fees,350);assert.equal(summary(r.data,'2026-12').closing,summary(d,'2026-12').closing-350);
+ assert.equal(r.data.bills.find(b=>b.id===rows[0].recordId).dateOnly,true);
+ assert.equal(recordRechargeBatch(r.data,rows,now).added,0);
+ assert.throws(()=>recordRechargeBatch(d,[...rows,{...rows[0],recordId:'duplicate-other'}],now));
+ assert.throws(()=>recordRechargeBatch(d,rows.map(x=>({...x,paidOn:'2026-12-15'})),now));
+ assert.throws(()=>recordRechargeBatch(r.data,rows.map(x=>({...x,paidOn:'2026-12-13'})),now));
+ assert.equal(rechargeStamp('2026-12-14','10:37').paidAt,'2026-12-14T10:37:00');
 });
