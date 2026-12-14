@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink,parseRecurringUpdateLink,applyRecurringUpdate} from '../lib/ledger.js';
+import {fresh,initializeDefaultBills,applyPreset,mergePaidImport,parsePaidImportLink,validate,summary,timeline,syncRecurring,dueDate,reminders,migrate,localStamp,monthlyReportData,parseProfileLink,parseRecurringUpdateLink,applyRecurringUpdate,rechargeFee,recordRechargeFee} from '../lib/ledger.js';
 import {makePDF} from '../lib/report.js';
 const receipt=(id,amount,receivedAt,kind='receipt')=>({id,title:id,amount,receivedAt,createdAt:receivedAt,kind,note:''});
 const bill=(id,amount,due,paidAt=null)=>({id,title:id,amount,due,paidAt,category:'Electricity',remind:3,note:''});
@@ -47,4 +47,27 @@ test('recurring import preserves paid history and manually overridden future bil
  const raw={kind:'billfolio-recurring-v1',bills:[{id:'farm-1',title:'Maintenance X',owner:'Owner X',property:'C123',receiver:'Maintenance office',amount:4000,due:'2026-12-20',remind:5,note:'Invoice',recurringNote:'Fixed'}]};
  const a=applyRecurringUpdate(d,raw,'2026-12-14').data;assert.equal(a.bills.find(b=>b.ruleId==='farm-1'&&b.due.startsWith('2027-01')).amount,777);
  assert.throws(()=>applyRecurringUpdate(a,{...raw,bills:[{...raw.bills[0],owner:'Different Owner'}]},'2026-12-14'));
+});
+
+test('NayaPay 1% recharge fee deducts only fee, preserves cash and rules',()=>{
+ const d=sample(),old=summary(d,'2026-12');
+ assert.equal(rechargeFee(1000),10);assert.equal(rechargeFee(2500),25);assert.equal(rechargeFee(1234.56),12.35);assert.equal(rechargeFee(0),null);
+ const a=recordRechargeFee(d,{recordId:'fee-1',principal:10000,paidAt:'2026-12-13T12:00:00'},'2026-12-14T13:00:00');
+ const b=recordRechargeFee(a,{recordId:'fee-2',principal:5000,paidAt:'2026-12-14T11:00:00'},'2026-12-14T13:00:00');
+ const s=summary(b,'2026-12');assert.equal(s.rechargeFees,150);assert.equal(s.paid,old.paid+150);assert.equal(s.closing,old.closing-150);assert.equal(s.received,old.received);assert.equal(s.pending,old.pending);assert.equal(b.rules.length,d.rules.length);
+ assert.equal(validate(b).bills.find(x=>x.id==='fee-1').rechargeAmount,10000);
+ assert.equal(summary(b,'2027-01').opening,s.closing);assert.equal(summary(b,'2027-01').rechargeFees,0);
+ assert.throws(()=>recordRechargeFee(a,{recordId:'fee-duplicate',principal:10000,paidAt:'2026-12-13T12:00:00'},'2026-12-14T13:00:00'));
+ assert.throws(()=>recordRechargeFee(a,{recordId:'fee-1',principal:10000,paidAt:'2026-12-13T12:00:00'},'2026-12-14T13:00:00'));
+ assert.throws(()=>recordRechargeFee(a,{recordId:'future',principal:1000,paidAt:'2026-12-15T12:00:00'},'2026-12-14T13:00:00'));
+ const edited=recordRechargeFee(b,{recordId:'fee-1',editing:true,principal:12000,paidAt:'2026-12-13T12:00:00'},'2026-12-14T13:00:00');
+ assert.equal(edited.bills.length,b.bills.length);assert.equal(summary(edited,'2026-12').rechargeFees,170);
+ const removed={...edited,bills:edited.bills.filter(x=>x.id!=='fee-1')};assert.equal(summary(removed,'2026-12').rechargeFees,50);
+ assert.throws(()=>validate({...edited,bills:edited.bills.map(x=>x.id==='fee-1'?{...x,amount:999}:x)}));
+});
+test('monthly statement itemizes NayaPay fee and excludes it from money receipt',async()=>{
+ const d=recordRechargeFee(sample(),{recordId:'fee-pdf',principal:10000,paidAt:'2026-12-13T12:00:00'},'2026-12-14T13:00:00');
+ const full=await makePDF(d,'2026-12').text();
+ for(const phrase of ['Less: recharge fees','NayaPay recharge fee','Recharge: PKR 10,000','Recharge fees','PKR 36,400'])assert.ok(full.includes(phrase),'PDF missing '+phrase);
+ const cash=await makePDF(d,'2026-12','money').text();assert.ok(!cash.includes('NayaPay recharge fee'));assert.ok(!cash.includes('Less: recharge fees'));
 });
